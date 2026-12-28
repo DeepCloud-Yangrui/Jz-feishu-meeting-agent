@@ -247,3 +247,43 @@ macOS 可以作为本项目的主要开发和测试环境。botmux 官方支持 
 - 接口返回成功不等于普通参会者可见，必须做桌面端、移动端和普通成员实测。
 - 结果未知时先查动作状态，不要直接补发消息。
 - 未完成 P0 和 P2，不进入真实业务会议。
+
+## 15. 分阶段会议控制施工记录
+
+在原有轮询代理基础上增加了人工控制的会议阶段流程。当前版本的默认行为是持续记录会议内容，用户通过控制页面或 CLI 触发阶段处理，避免助手在会议进行中因定时或名称匹配自动打断。
+
+### 阶段状态
+
+```text
+ACTIVE → CLOSED → REVIEWING → REVIEWED → NEXT_STARTED
+             ↑                         ↓
+             └──────── REOPENED ←──────┘
+```
+
+每个阶段独立保存完整转写、压缩摘要、复盘结果、待确认问题、结论、未解决事项和任务安排。关闭阶段后收到的新文本先进入待分配队列，进入下一阶段时转移到新阶段。
+
+### 控制入口
+
+当前项目没有前端依赖，先提供本地控制页面：
+
+```bash
+python3 meeting_agent.py control --meeting-id <长meeting_id> --port 8765
+```
+
+页面操作会写入 `runtime/commands.ndjson`，由会议轮询进程在下一轮轮询中处理。CLI 等价入口如下：
+
+```bash
+python3 meeting_agent.py stage close --meeting-id <长meeting_id>
+python3 meeting_agent.py stage review --meeting-id <长meeting_id>
+python3 meeting_agent.py stage next --meeting-id <长meeting_id> --title "技术方案讨论"
+python3 meeting_agent.py stage reopen --meeting-id <长meeting_id>
+python3 meeting_agent.py stage status --meeting-id <长meeting_id>
+```
+
+### 上下文边界
+
+当前阶段生成复盘时使用当前阶段完整转写。下一阶段默认携带会议级信息和各历史阶段的结构化摘要，不默认携带历史阶段完整原文。原始活动仍完整保存到 `runtime/events.ndjson`，阶段原文和复盘结果保存到 `runtime/state.json`。
+
+### 自动回复兼容
+
+为了符合阶段控制设计，`--mode llm` 默认只启用模型处理和上下文压缩，不再因为定时、@机器人或机器人名字出现而自动发言。需要旧版行为时显式增加 `--automatic-replies`。

@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>会议阶段控制台 · 飞书 AI 会议助理</title>
+<style>
+:root{--ink:#162f36;--muted:#566c74;--edge:#dde6e7;--teal:#006d62;--tint:#e4f5ef}
+*{box-sizing:border-box}
+body{margin:0;background:#f4f7f8;color:var(--ink);font:15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;overflow-wrap:anywhere}
+h1,h2,h3,p,ul,ol{margin:0}h1{font-size:19px}h2{font-size:24px;line-height:1.4}h3{font-size:16px}
+button,textarea,input{font:inherit;color:inherit}
+button{padding:8px 14px;border:1px solid #cdd9db;background:white;border-radius:9px;cursor:pointer;font-weight:500}
+button:hover:enabled{color:var(--teal);background:#f0faf7;border-color:var(--teal)}
+button:disabled{opacity:.48;cursor:not-allowed}
+button.primary{background:var(--teal);color:white;border-color:var(--teal)}
+button.primary:hover:enabled{background:#00574e;color:white}
+button.text{border-color:transparent;color:var(--teal);padding:4px 6px;background:transparent;font-size:14px}
+:focus-visible{outline:3px solid #30998f;outline-offset:2px}
+header{background:#fff;border-bottom:1px solid var(--edge)}
+.wrap{max-width:1220px;margin:auto;padding:0 32px}
+.row,.split,.brand{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.split{justify-content:space-between}.brand{flex-wrap:nowrap}
+header .split{padding-block:18px}.brand svg{width:38px;flex:none}
+main.wrap{padding-block:26px}
+.layout{display:grid;grid-template-columns:245px minmax(0,1fr);gap:22px;align-items:start}
+.card,dialog{background:white;border:1px solid var(--edge);border-radius:16px;box-shadow:0 2px 4px #233b4105}
+aside{padding:20px 12px}
+aside h3,aside section{padding:0 9px}
+aside section{border-top:1px solid var(--edge);margin-top:20px;padding-top:16px}
+aside p{margin-top:8px;white-space:pre-wrap;max-height:220px;overflow:auto}
+nav{margin-top:14px;display:grid;gap:6px;max-height:55vh;overflow:auto}
+nav button{display:flex;gap:12px;align-items:center;text-align:left;border-color:transparent;width:100%;padding:12px}
+nav button[aria-current=true]{background:var(--tint);color:var(--teal)}
+nav b{font-size:13px;font-variant-numeric:tabular-nums;min-width:29px;text-align:center;border:1px solid var(--edge);background:#fff;border-radius:8px;line-height:29px}
+nav small{display:block;font-weight:400}
+.small,small,footer{font-size:13px;color:var(--muted)}
+.badge{display:inline-flex;align-items:center;gap:7px;font-size:13px;background:#edf2f4;color:#465d67;border-radius:20px;padding:4px 11px}
+.badge:before{content:"";width:7px;height:7px;background:currentColor;border-radius:50%}
+.live{background:var(--tint);color:var(--teal)}
+.wait{background:#fff2d6;color:#855200}
+.notice{padding:11px 16px;border-radius:10px;background:var(--tint);color:#135e56;margin-bottom:16px}
+.error{background:#fef0eb;color:#963527}
+#stageSummary{padding:24px 26px;margin-bottom:16px}
+#stageName{margin-block:14px 6px}
+#timer{font:600 21px ui-monospace,monospace;letter-spacing:.02em}
+#actions{border-top:1px solid var(--edge);margin-top:20px;padding-top:18px}
+#hint{margin-top:10px}
+#tabs{border-bottom:1px solid var(--edge);padding:0 22px}
+#tabs button{border:0;border-bottom:3px solid transparent;border-radius:0;color:var(--muted);padding:16px 6px 13px;background:none}
+#tabs button[aria-pressed=true]{color:var(--teal);font-weight:600;border-color:var(--teal)}
+#body{padding:20px 26px;min-height:220px}
+#body section{margin-top:20px}
+#body ul,#body ol{padding-left:22px}
+#body li{margin-top:6px;white-space:pre-wrap}
+#body p{white-space:pre-wrap;margin-top:6px}
+#body .overview{background:#f0f9f6;padding:16px 18px;border-radius:10px}
+#body .empty{text-align:center;padding:50px 8px;color:var(--muted)}
+#body article{display:grid;grid-template-columns:85px minmax(0,1fr);gap:6px;padding:12px 0;border-bottom:1px solid var(--edge)}
+#body article:last-child{border:0}#body article p{margin:0}
+time{font-variant-numeric:tabular-nums}
+footer{margin-top:14px}
+dialog{width:min(450px,92vw);padding:24px}
+dialog::backdrop{background:#0f273861}
+dialog label{display:block;margin:16px 0}
+input,textarea{width:100%;border:1px solid #bcced1;border-radius:8px;padding:10px;margin-top:8px}
+textarea{resize:vertical}dialog .row{justify-content:flex-end;margin-top:18px}
+[hidden]{display:none!important}
+@media(max-width:750px){
+.wrap{padding-inline:14px}.layout{grid-template-columns:minmax(0,1fr);gap:14px}
+header .split,main.wrap{padding-block:14px}
+aside,#stageSummary,#body{padding:16px}aside h3,aside section{padding-inline:0}
+nav{display:flex;overflow:auto;margin-top:8px}nav button{flex:0 0 auto;max-width:200px;padding:8px}
+aside section{margin-top:10px;padding-top:10px}aside p{max-height:70px}
+h2{font-size:21px}#tabs{padding:0 10px}#body article{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<header><div class="wrap split">
+  <div class="brand">
+    <svg viewBox="0 0 38 38" aria-hidden="true"><rect width="38" height="38" rx="11" fill="#006d62"/><path d="M9 17v5m5-11v16m5-20v24m5-18v12m5-9v6" stroke="white" stroke-width="2.7" stroke-linecap="round"/></svg>
+    <div><h1>飞书 AI 会议助理</h1><p id="meeting" class="small">阶段控制台</p></div>
+  </div>
+  <div class="row"><span id="mode" class="small"></span><span id="connection" class="badge">连接中</span><button id="refresh" class="text">刷新</button></div>
+</div></header>
+<main class="wrap">
+  <div id="alert" class="notice error" role="alert" hidden></div>
+  <div id="notice" class="notice" role="status" hidden></div>
+  <div class="layout" id="layout" hidden>
+    <aside class="card">
+      <h3>会议阶段</h3>
+      <nav id="stages" aria-label="会议阶段"></nav>
+      <section><div class="split"><strong>会议背景</strong><button id="context" class="text">编辑</button></div><p id="info" class="small"></p></section>
+    </aside>
+    <div>
+      <div class="card" id="stageSummary">
+        <div class="split">
+          <div class="row"><strong id="index"></strong><span class="badge" id="status"></span></div>
+          <span id="timer" aria-label="阶段时长"></span>
+        </div>
+        <div class="row" id="stageName"><h2 id="title"></h2><button class="text" id="rename">改名</button></div>
+        <div class="small row"><span id="times"></span><span id="count"></span><span id="pending"></span></div>
+        <div id="actions" class="row">
+          <button class="primary" id="close">结束本阶段</button>
+          <button class="primary" id="review">阶段复盘</button>
+          <button class="primary" id="next">进入下一阶段</button>
+          <button id="reopen">恢复本阶段</button>
+          <button id="send">发送复盘到会议</button>
+          <button id="back">返回当前阶段</button>
+        </div>
+        <p class="small" id="hint"></p>
+      </div>
+      <div class="card">
+        <div class="split" id="tabs">
+          <div class="row"><button id="transcriptTab">完整转写</button><button id="reviewTab">复盘结果</button></div>
+          <button class="text" id="copy" hidden>复制简报</button>
+        </div>
+        <div id="body"></div>
+      </div>
+      <footer id="footer" class="split"><span>复盘结果仅在本地展示，不会自动发到会议。</span><span id="poll"></span></footer>
+    </div>
+  </div>
+</main>
+<dialog id="dialog" aria-labelledby="editorTitle">
+  <form id="form">
+    <h3 id="editorTitle"></h3>
+    <label id="nameField">阶段名称<input id="name" maxlength="80" autocomplete="off"></label>
+    <label id="contextField">共享给各阶段的会议目标、议程或全局约束<textarea id="information" rows="5" maxlength="1200"></textarea></label>
+    <p id="advice" class="small"></p>
+    <div class="row"><button type="button" id="cancel">取消</button><button class="primary" id="confirm">确认</button></div>
+  </form>
+</dialog>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const names = {ACTIVE:'记录中', CLOSED:'待复盘', REVIEWING:'复盘中', REVIEWED:'已复盘', NEXT_STARTED:'已归档'};
+const titles = {close:'结束本阶段', review:'阶段复盘', next:'进入下一阶段', reopen:'恢复本阶段',
+  rename:'修改阶段名称', context:'编辑会议背景', summary:'重新生成总结', questions:'重新生成提问'};
+let data, stage, selected = null, tab = 'transcript', offline = true, sending = false, refreshing = false;
+let waiting = null, editing = null, previousKey, navKey, bodyKey, lastError = '', connectionError = '';
+const clock = iso => iso ? new Date(iso).toLocaleTimeString('zh-CN',{hour12:false}) : '';
+function duration() {
+  if (!stage) return;
+  const seconds = Math.floor(((Date.parse(stage.ended_at) || Date.now()) - Date.parse(stage.started_at))/1000);
+  $('timer').textContent = seconds >= 0 ? [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60]
+    .map(n => String(n).padStart(2,'0')).join(':') : '—';
+}
+function el(parent, tag, text, style) {
+  const item = document.createElement(tag);
+  item.textContent = text || '';
+  if (style) item.className = style;
+  parent.append(item);
+  return item;
+}
+function note(id, text) {
+  $(id).hidden = !text;
+  $(id).textContent = text || '';
+}
+function nav() {
+  const key = JSON.stringify([stage.stage_id,data.stages.map(s=>[s.stage_id,s.title,s.status])]);
+  if (key === navKey) return;
+  navKey = key;
+  $('stages').replaceChildren();
+  for (const s of data.stages) {
+    const button = el($('stages'),'button');
+    button.setAttribute('aria-current',String(stage.stage_id === s.stage_id));
+    el(button,'b',String(s.stage_index).padStart(2,'0'));
+    const caption = el(button,'span',s.title);
+    el(caption,'small',names[s.status] || s.status);
+    button.onclick = () => {selected = s.stage_id === data.current_stage_id ? null : s.stage_id; render()};
+  }
+}
+function describe(value) {
+  if (typeof value === 'string') return value;
+  if (value && value.task) return [value.task,'负责人 ' + (value.owner || '待定'),'截止时间 ' + (value.deadline || '待定')].join(' · ');
+  if (value && value.question) {
+    const priority = {high:'高优先级',medium:'中优先级',low:'低优先级'}[value.priority];
+    return [value.question,[priority,value.target,value.reason].filter(Boolean).join(' · ')].filter(Boolean).join('\n');
+  }
+  return JSON.stringify(value);
+}
+function sections(r) {
+  return [['阶段总结',[r.overview]],['待确认问题',r.questions],['已达成结论',r.decisions],
+          ['行动项',r.action_items],['尚未解决',r.unresolved_items],['关键观点',r.key_points],['风险与依赖',r.risks]];
+}
+function renderBody(history) {
+  const r = stage.review, rows = stage.transcript || [];
+  const key = JSON.stringify([stage.stage_id,stage.status,tab,history,data.mode,tab === 'review' ? r : rows]);
+  $('transcriptTab').setAttribute('aria-pressed',String(tab === 'transcript'));
+  $('reviewTab').setAttribute('aria-pressed',String(tab === 'review'));
+  $('copy').hidden = tab !== 'review' || !r;
+  if (bodyKey === key) return;
+  bodyKey = key;
+  const root = $('body');
+  root.replaceChildren();
+  if (tab === 'transcript') {
+    if (!rows.length) el(root,'p','本阶段暂无转写。','empty');
+    for (const row of rows) {
+      const line = el(root,'article');
+      el(line,'time',clock(row.observed_at),'small');
+      const text = el(line,'div');
+      if (row.speaker) el(text,'strong',row.speaker);
+      el(text,'p',row.text);
+    }
+  } else if (!r) {
+    el(root,'p',stage.status === 'REVIEWING' ? '正在生成总结和待确认问题…' : '本阶段还没有复盘结果。','empty');
+  } else {
+    const bar = el(root,'div','','split');
+    el(bar,'span',r.generated_at ? '生成于 ' + clock(r.generated_at) : '阶段复盘','small');
+    if (!history && stage.status==='REVIEWED' && data.mode==='llm') {
+      const actions = el(bar,'div','','row');
+      for (const action of ['summary','questions']) {
+        const button = el(actions,'button',titles[action],'text');
+        button.id = action;
+        button.onclick = () => submit(action);
+      }
+    }
+    for (const [name,items] of sections(r)) {
+      if (!items?.length && name !== '待确认问题') continue;
+      const section = el(root,'section','',name === '阶段总结' ? 'overview' : '');
+      el(section,'h3',name);
+      if (name === '阶段总结') el(section,'p',r.overview);
+      else if (!items?.length) el(section,'p','暂无待确认问题。','small');
+      else {
+        const list = el(section,name === '待确认问题' ? 'ol' : 'ul');
+        for (const item of items) el(list,'li',describe(item));
+      }
+    }
+  }
+}
+function blocked() {
+  return offline || sending || waiting || data?.pending_command_id || stage?.status === 'REVIEWING';
+}
+function render() {
+  note('alert',connectionError || lastError);
+  $('connection').textContent = offline ? '未连接' : '控制台已连接';
+  $('connection').className = 'badge ' + (offline ? 'error' : 'live');
+  if (!data) return;
+  stage = data.stages.find(s=>s.stage_id === (selected || data.current_stage_id));
+  if (!stage) { selected = null; stage = data.stages.find(s=>s.stage_id === data.current_stage_id) }
+  $('layout').hidden = !stage;
+  if (!stage) { note('notice','等待轮询程序创建阶段。'); return }
+  const history = stage.stage_id !== data.current_stage_id, status = stage.status;
+  const key = stage.stage_id + '/' + status;
+  if (previousKey !== key) {
+    tab = stage.review || status === 'REVIEWING' ? 'review' : 'transcript';
+    previousKey = key;
+  }
+  const llm = data.mode === 'llm', pending = data.pending_stage_texts;
+  const busy = waiting || data.pending_command_id;
+  note('notice',sending ? '正在提交…' : status === 'REVIEWING' ? '正在调用模型，请稍候…' :
+    busy ? '请求已排队，等待轮询程序处理。' : '');
+  note('alert',connectionError || lastError || stage.review_error || (data.last_control_result?.ok === false && data.last_control_result.error));
+  $('meeting').textContent = '会议 ID  ' + data.meeting_id;
+  $('mode').textContent = llm ? '模型模式' : '观察模式';
+  $('poll').textContent = data.last_poll_at ? '最近轮询 ' + clock(data.last_poll_at) : '等待首次轮询';
+  $('info').textContent = data.meeting_context_info || '可填写会议目标和议程。';
+  $('index').textContent = '第 ' + stage.stage_index + ' 阶段';
+  $('status').textContent = names[status] || status;
+  $('status').className = 'badge ' + (status === 'ACTIVE' ? 'live' : ['CLOSED','REVIEWING'].includes(status) ? 'wait' : '');
+  $('title').textContent = stage.title;
+  $('times').textContent = clock(stage.started_at) + ' – ' + (clock(stage.ended_at) || '现在');
+  $('count').textContent = (stage.transcript || []).length + ' 条转写';
+  const lateCount = Array.isArray(data.late_segments) ? data.late_segments.length : data.late_segments;
+  $('pending').textContent = history ? '' : [
+    pending ? '另有 ' + pending + ' 条暂存' : '',
+    lateCount ? '本场另存 ' + lateCount + ' 条迟到转写，未计入复盘' : ''
+  ].filter(Boolean).join(' · ');
+  $('hint').textContent = history ? '历史阶段只读。' : ({
+    ACTIVE:'结束后固定本阶段的转写，新收到的内容将暂存。',
+    CLOSED:llm ? '点击阶段复盘，一次生成总结和待确认问题。' : '观察模式只记录内容。如需复盘，请以 --mode llm 重新运行轮询。',
+    REVIEWING:'正在生成复盘结果。', REVIEWED:'确认结果后进入下一阶段，暂存内容将归入新阶段。'
+  }[status] || '');
+  nav(); duration(); renderBody(history);
+  const allowed = {close:status==='ACTIVE',review:status==='CLOSED',next:status==='REVIEWED',
+    reopen:['CLOSED','REVIEWED'].includes(status),send:status==='REVIEWED',rename:status!=='REVIEWING',context:true,summary:true,questions:true};
+  for (const [action,show] of Object.entries(allowed)) {
+    const button = $(action);
+    if (!button) continue;
+    button.hidden = history || !show;
+    button.disabled = history || !show || !!blocked() || (action==='review' && !llm);
+  }
+  $('back').hidden = !history;
+  $('confirm').disabled = !!blocked();
+}
+async function api(path,options={}) {
+  const controller = new AbortController();
+  const timeout = setTimeout(()=>controller.abort(),9000);
+  try {
+    const response = await fetch(path,{cache:'no-store',signal:controller.signal,...options});
+    const result = await response.json();
+    if (!response.ok || result.error) throw new Error(result.error || '请求失败 ' + response.status);
+    return result;
+  } finally {clearTimeout(timeout)}
+}
+let sequence = 0;
+async function refresh() {
+  if (refreshing || sending) return;
+  refreshing = true;
+  const snapshot = sequence;
+  try {
+    const latest = await api('/api/status');
+    if (snapshot !== sequence) return;
+    if (!Array.isArray(latest.stages)) throw new Error('阶段信息不可用');
+    if (waiting && (latest.last_control_result?.command_id === waiting.id ||
+        (!latest.pending_command_id && latest.revision !== waiting.revision))) waiting = null;
+    data = latest; offline = false; connectionError = '';
+  } catch (error) {
+    if (snapshot !== sequence) return;
+    offline = true; connectionError = '无法读取会议状态，正在重连。' + error.message;
+  } finally {refreshing = false; render()}
+}
+async function submit(action,extra={},target={stage_id:stage.stage_id,revision:data.revision}) {
+  if (blocked() || selected) return;
+  sending = true; lastError = ''; sequence++; render();
+  try {
+    const result = await api('/api/stage/'+action,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({...target,...extra})});
+    if (result.queued) waiting = {id:result.command_id,revision:target.revision};
+  } catch (error) {
+    lastError = '操作未确认，请查看最新状态。' + error.message;
+  } finally {sending = false; render(); refresh()}
+}
+function edit(action) {
+  if (blocked() || selected) return;
+  editing = {action,target:{stage_id:stage.stage_id,revision:data.revision}};
+  $('editorTitle').textContent = titles[action];
+  $('nameField').hidden = !['rename','next'].includes(action);
+  $('contextField').hidden = action !== 'context';
+  $('name').value = action === 'rename' ? stage.title : '';
+  $('name').placeholder = '留空使用默认名称';
+  $('name').required = action === 'rename';
+  $('information').value = data.meeting_context_info || '';
+  $('advice').textContent = ({reopen:'暂存的发言会回到本阶段，原复盘需重新生成。',
+    next:'继续后本阶段将归档，只能查看。已暂存的发言会进入新阶段。'})[action] || '';
+  $('dialog').showModal();
+}
+$('form').onsubmit = event => {
+  event.preventDefault();
+  const {action,target} = editing;
+  $('dialog').close();
+  if (target.stage_id !== stage.stage_id || target.revision !== data.revision) {
+    lastError = '阶段状态已更新，请重新确认操作。'; render(); return;
+  }
+  const extra = action === 'context' ? {info:$('information').value.trim()} :
+    ['rename','next'].includes(action) ? {title:$('name').value.trim()} : {};
+  submit(action,extra,target);
+};
+$('cancel').onclick = () => $('dialog').close();
+for (const action of ['context','rename','next','reopen']) $(action).onclick = () => edit(action);
+for (const action of ['close','review']) $(action).onclick = () => submit(action);
+$('send').onclick = () => {
+  if (!stage?.review) return;
+  const text = [stage.review.overview, ...(stage.review.questions || []).map(q => '待确认：' + describe(q))].filter(Boolean).join('\n');
+  submit('send', {text});
+};
+$('back').onclick = () => {selected = null; render()};
+$('transcriptTab').onclick = () => {tab='transcript'; render()};
+$('reviewTab').onclick = () => {tab='review'; render()};
+$('refresh').onclick = () => {lastError = ''; refresh()};
+$('copy').onclick = async () => {
+  const brief = [stage.title,...sections(stage.review).filter(([,items])=>items?.length)
+    .map(([name,items])=>name+'\n'+items.map(describe).join('\n'))].join('\n\n');
+  try {
+    await navigator.clipboard.writeText(brief);
+    $('copy').textContent='已复制';
+    setTimeout(()=>$('copy').textContent='复制简报',1800);
+  } catch {window.prompt('请手动复制简报',brief)}
+};
+refresh(); setInterval(refresh,3000); setInterval(duration,1000);
+</script>
+</body>
+</html>

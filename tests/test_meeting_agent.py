@@ -1,7 +1,18 @@
 import unittest
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
 
+import meeting_agent
 from meeting_agent import (
+    apply_stage_command,
     contains_bot_mention,
+    initialize_state,
+    parse_review_output,
+    append_stage_texts,
+    process_once,
+    save_state,
+    load_state,
     text_calls_bot_name,
     render_context,
     estimate_tokens,
@@ -44,6 +55,79 @@ class MeetingAgentTests(unittest.TestCase):
         self.assertIn("库存300件", rendered)
         self.assertIn("到货需要10天", rendered)
         self.assertGreater(estimate_tokens(rendered), 0)
+
+    def test_migrates_legacy_context_into_first_stage(self):
+        state = initialize_state({
+            "meeting_id": "meeting-1",
+            "meeting_context": ["库存300件"],
+            "context_summary": "会议摘要",
+        }, "meeting-1")
+        self.assertEqual(len(state["stages"]), 1)
+        stage = state["stages"][0]
+        self.assertEqual(stage["status"], "ACTIVE")
+        self.assertEqual(stage["working_context"], ["库存300件"])
+        self.assertEqual(stage["context_summary"], "会议摘要")
+
+    def test_closed_stage_keeps_later_text_pending(self):
+        state = initialize_state({}, "meeting-1")
+        stage = state["stages"][0]
+        stage["status"] = "CLOSED"
+        append_stage_texts(state, ["下一阶段内容"], source_event_id="event-1")
+        self.assertEqual(stage["transcript"], [])
+        self.assertEqual(state["pending_stage_texts"][0]["text"], "下一阶段内容")
+
+    def test_stage_lifecycle_and_context_carryover(self):
+        state = initialize_state({}, "meeting-1")
+        append_stage_texts(state, ["需求讨论原文"])
+        apply_stage_command(state, {"command_id": "c1", "action": "close"}, send_message=False)
+        self.assertEqual(state["stages"][0]["status"], "CLOSED")
+        review = {
+            "overview": "需求已经确认",
+            "key_points": ["重点"],
+            "decisions": ["采用方案 A"],
+            "unresolved_items": ["确认排期"],
+            "questions": [{"question": "谁负责排期"}],
+            "action_items": [{"task": "确认排期", "owner": "项目经理", "deadline": "周五"}],
+            "risks": [],
+        }
+        with patch("meeting_agent.generate_stage_review", return_value=review):
+            apply_stage_command(state, {"command_id": "c2", "action": "review"}, send_message=False)
+        self.assertEqual(state["stages"][0]["status"], "REVIEWED")
+        apply_stage_command(
+            state,
+            {"command_id": "c3", "action": "next", "payload": {"title": "技术讨论"}},
+            send_message=False,
+        )
+        self.assertEqual(state["stages"][0]["status"], "NEXT_STARTED")
+        next_stage = state["stages"][1]
+        self.assertEqual(next_stage["status"], "ACTIVE")
+        self.assertEqual(next_stage["title"], "技术讨论")
+        self.assertIn("采用方案 A", next_stage["carryover_context"])
+        self.assertNotIn("需求讨论原文", render_context(state))
+
+    def test_review_output_accepts_markdown_fenced_json(self):
+        parsed = parse_review_output('```json\n{"overview":"已确认","questions":[]}\n```')
+        self.assertEqual(parsed["overview"], "已确认")
+        self.assertEqual(parsed["questions"], [])
+
+    def test_process_once_assigns_new_text_to_current_stage(self):
+        event = {
+            "event_id": "event-1",
+            "event_type": "speech",
+            "payload": {"transcript": "本阶段的发言"},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            state_file = Path(directory) / "state.json"
+            event_file = Path(directory) / "events.ndjson"
+            command_file = Path(directory) / "commands.ndjson"
+            with patch.object(meeting_agent, "STATE_FILE", state_file), \
+                 patch.object(meeting_agent, "EVENT_LOG_FILE", event_file), \
+                 patch.object(meeting_agent, "COMMAND_LOG_FILE", command_file), \
+                 patch.object(meeting_agent, "poll_events", return_value=([event], None, None)):
+                process_once("meeting-1", "observe", 0, 600, [])
+                state = load_state()
+            self.assertEqual(state["stages"][0]["transcript"][0]["text"], "本阶段的发言")
+            self.assertEqual(state["current_stage_id"], state["stages"][0]["stage_id"])
 
 
 if __name__ == "__main__":
