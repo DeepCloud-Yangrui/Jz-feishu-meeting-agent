@@ -428,15 +428,18 @@ def process_once(
             reasons.append("呼叫机器人名字")
         reason = "、".join(reasons)
         try:
-            compress_context(state)
-            reply = call_meeting_advisor(state, reason)
-            state["last_model_trigger_at"] = time.time()
-            if reply and time.time() - float(state.get("last_reply_at", 0.0)) >= cooldown:
-                result = send_meeting_message(meeting_id, reply)
-                state["last_reply_at"] = time.time()
-                print(json.dumps({"trigger": reason, "sent": reply, "result": result}, ensure_ascii=False))
-            elif reply:
+            now = time.time()
+            if cooldown > 0 and now - float(state.get("last_reply_at", 0.0)) < cooldown:
+                state["last_model_trigger_at"] = now
                 print(json.dumps({"reply_suppressed": True, "reason": "cooldown", "trigger": reason}, ensure_ascii=False))
+            else:
+                compress_context(state)
+                reply = call_meeting_advisor(state, reason)
+                state["last_model_trigger_at"] = time.time()
+                if reply:
+                    result = send_meeting_message(meeting_id, reply)
+                    state["last_reply_at"] = time.time()
+                    print(json.dumps({"trigger": reason, "sent": reply, "result": result}, ensure_ascii=False))
         except Exception:
             state["last_model_trigger_at"] = time.time()
             raise
