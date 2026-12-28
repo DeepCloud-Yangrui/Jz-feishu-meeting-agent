@@ -223,6 +223,40 @@ def is_textual_trigger(summary: dict[str, Any]) -> bool:
     return any(token in event_type for token in ("speech", "transcript", "chat", "message"))
 
 
+
+def join_meeting(meeting_number: str) -> dict[str, Any]:
+    normalized = re.sub(r"\D", "", meeting_number)
+    if len(normalized) != 9:
+        raise ValueError("meeting number must contain exactly 9 digits")
+    return run_lark_cli(
+        [
+            "vc",
+            "+meeting-join",
+            "--as",
+            "bot",
+            "--meeting-number",
+            normalized,
+            "--format",
+            "json",
+        ]
+    )
+
+
+def leave_meeting(meeting_id: str) -> dict[str, Any]:
+    return run_lark_cli(
+        [
+            "vc",
+            "+meeting-leave",
+            "--as",
+            "bot",
+            "--meeting-id",
+            meeting_id,
+            "--format",
+            "json",
+        ]
+    )
+
+
 def send_meeting_message(meeting_id: str, text: str) -> dict[str, Any]:
     if not text.strip():
         raise ValueError("message text cannot be empty")
@@ -470,22 +504,63 @@ def command_poll(args: argparse.Namespace) -> None:
         time.sleep(args.interval)
 
 
+def command_start(args: argparse.Namespace) -> None:
+    result = join_meeting(args.meeting_number)
+    meeting = (result.get("data", {}) or {}).get("meeting", {}) or {}
+    meeting_id = str(meeting.get("id", ""))
+    if not meeting_id:
+        raise RuntimeError("meeting join succeeded but no meeting_id was returned")
+    print(json.dumps({"joined": True, "meeting_id": meeting_id, "meeting_no": meeting.get("meeting_no")}, ensure_ascii=False))
+    poll_args = argparse.Namespace(
+        meeting_id=meeting_id,
+        interval=args.interval,
+        cooldown=args.cooldown,
+        periodic_seconds=args.periodic_seconds,
+        bot_names=args.bot_names,
+        mode=args.mode,
+    )
+    try:
+        command_poll(poll_args)
+    except KeyboardInterrupt:
+        print("Stopping polling and leaving the meeting...")
+        try:
+            print(json.dumps(leave_meeting(meeting_id), ensure_ascii=False))
+        except Exception as exc:
+            print(f"[leave-error] {exc}", file=sys.stderr)
+
+
+def command_leave(args: argparse.Namespace) -> None:
+    print(json.dumps(leave_meeting(args.meeting_id), ensure_ascii=False, indent=2))
+
+def add_poll_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--interval", type=int, default=DEFAULT_POLL_INTERVAL)
+    parser.add_argument("--cooldown", type=int, default=DEFAULT_COOLDOWN)
+    parser.add_argument("--periodic-seconds", type=int, default=DEFAULT_PERIODIC_TRIGGER_SECONDS)
+    parser.add_argument(
+        "--bot-names",
+        default=os.getenv("BOT_TRIGGER_NAMES", "AI会议助理,AI会议助理-测试"),
+        help="comma-separated names that trigger the model",
+    )
+    parser.add_argument("--mode", choices=["observe", "llm"], default="observe")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Minimal Feishu meeting agent")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     poll = subparsers.add_parser("poll", help="poll meeting events")
     poll.add_argument("--meeting-id", required=True)
-    poll.add_argument("--interval", type=int, default=DEFAULT_POLL_INTERVAL)
-    poll.add_argument("--cooldown", type=int, default=DEFAULT_COOLDOWN)
-    poll.add_argument("--periodic-seconds", type=int, default=DEFAULT_PERIODIC_TRIGGER_SECONDS)
-    poll.add_argument(
-        "--bot-names",
-        default=os.getenv("BOT_TRIGGER_NAMES", "AI会议助理,AI会议助理-测试"),
-        help="comma-separated names that trigger the model",
-    )
-    poll.add_argument("--mode", choices=["observe", "llm"], default="observe")
+    add_poll_options(poll)
     poll.set_defaults(function=command_poll)
+
+    start = subparsers.add_parser("start", help="join a meeting and start polling")
+    start.add_argument("--meeting-number", required=True, help="9-digit meeting number")
+    add_poll_options(start)
+    start.set_defaults(function=command_start)
+
+    leave = subparsers.add_parser("leave", help="leave a meeting")
+    leave.add_argument("--meeting-id", required=True)
+    leave.set_defaults(function=command_leave)
 
     send = subparsers.add_parser("send", help="send one in-meeting message")
     send.add_argument("--meeting-id", required=True)

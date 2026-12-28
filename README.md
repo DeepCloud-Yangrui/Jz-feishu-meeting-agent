@@ -9,6 +9,24 @@
 - 已配置并登录 `lark-cli`
 - 机器人已加入正在进行的飞书会议
 
+## 一条命令入会并启动代理
+
+调试阶段不需要先单独执行 `meeting-join`。输入 9 位会议号后，代理会自动入会并启动轮询。按 `Control+C` 停止时会自动离会。
+
+```bash
+python3 meeting_agent.py start \
+  --meeting-number <9位会议号> \
+  --interval 10 \
+  --periodic-seconds 600 \
+  --mode llm
+```
+
+如果需要手动离会：
+
+```bash
+python3 meeting_agent.py leave --meeting-id <长meeting_id>
+```
+
 ## 观察模式
 
 观察模式只读取和记录新事件，不会自动发言。
