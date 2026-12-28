@@ -110,37 +110,58 @@ def scalar_text(value: Any) -> str | None:
     return None
 
 
+def extract_texts(value: Any) -> list[str]:
+    """Extract every transcript/chat text value from a varying payload shape.
+
+    Meeting activity payloads can contain more than one text item in a single
+    event. Keeping all of them prevents the model context from silently losing
+    subtitles or chat messages.
+    """
+    extracted: list[str] = []
+
+    def add(text: str | None) -> None:
+        if text and text not in extracted:
+            extracted.append(text)
+
+    def walk(current: Any) -> None:
+        if isinstance(current, dict):
+            for key, child in current.items():
+                normalized = key.lower().replace("-", "_")
+                is_text_key = normalized in TEXT_KEYS or any(
+                    token in normalized for token in ("transcript", "speech_text", "message_text")
+                )
+                if is_text_key:
+                    text = scalar_text(child)
+                    if text:
+                        add(text)
+                    else:
+                        walk(child)
+                elif isinstance(child, (dict, list)):
+                    walk(child)
+        elif isinstance(current, list):
+            for child in current:
+                walk(child)
+
+    walk(value)
+    return extracted
+
+
 def extract_text(value: Any) -> str | None:
-    """Best-effort extraction for varying meeting activity payload shapes."""
-    if isinstance(value, dict):
-        for key, child in value.items():
-            normalized = key.lower().replace("-", "_")
-            if normalized in TEXT_KEYS or any(
-                token in normalized for token in ("transcript", "speech_text", "message_text")
-            ):
-                text = scalar_text(child)
-                if text:
-                    return text
-        for child in value.values():
-            text = extract_text(child)
-            if text:
-                return text
-    elif isinstance(value, list):
-        for child in value:
-            text = extract_text(child)
-            if text:
-                return text
-    return None
+    """Return the first extracted text for backwards-compatible callers."""
+    texts = extract_texts(value)
+    return texts[0] if texts else None
 
 
 def summarize_event(event: dict[str, Any]) -> dict[str, Any]:
     payload = event.get("payload") or {}
     event_type = event.get("event_type") or payload.get("activity_event_type") or "unknown"
+    texts = extract_texts(payload) or extract_texts(event)
     return {
         "event_id": event.get("event_id"),
         "event_type": event_type,
         "event_time": event.get("event_time"),
-        "text": extract_text(payload) or extract_text(event),
+        "text": texts[0] if texts else None,
+        "texts": texts,
     }
 
 
@@ -429,18 +450,19 @@ def process_once(
         summary["name_trigger"] = (
             not summary["is_self"]
             and is_textual_trigger(summary)
-            and text_calls_bot_name(summary.get("text"), effective_names)
+            and text_calls_bot_name(" ".join(summary.get("texts", [])), effective_names)
         )
         append_event_log({"raw_event": event, "summary": summary})
         new_summaries.append(summary)
         print(json.dumps(summary, ensure_ascii=False))
 
     state["seen_event_ids"] = list(seen)
-    human_texts = [
-        item["text"]
-        for item in new_summaries
-        if item.get("text") and not item.get("is_self")
-    ]
+    human_texts: list[str] = []
+    for item in new_summaries:
+        if item.get("is_self"):
+            continue
+        texts = item.get("texts") or ([item["text"]] if item.get("text") else [])
+        human_texts.extend(texts)
     if human_texts:
         state.setdefault("meeting_context", []).extend(human_texts)
 
