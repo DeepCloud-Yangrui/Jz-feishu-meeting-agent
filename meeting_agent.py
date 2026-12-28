@@ -466,6 +466,11 @@ def process_once(
     if human_texts:
         state.setdefault("meeting_context", []).extend(human_texts)
 
+    # Compress as soon as the context approaches the configured budget, even
+    # when no model reply trigger is active in this polling round.
+    if mode == "llm":
+        compress_context(state)
+
     mention_trigger = any(item.get("mention_trigger") for item in new_summaries)
     name_trigger = any(item.get("name_trigger") for item in new_summaries)
     has_context = bool(render_context(state))
