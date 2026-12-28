@@ -397,11 +397,11 @@ def process_once(
             and is_textual_trigger(summary)
             and text_calls_bot_name(summary.get("text"), effective_names)
         )
-        append_event_log(summary)
+        append_event_log({"raw_event": event, "summary": summary})
         new_summaries.append(summary)
         print(json.dumps(summary, ensure_ascii=False))
 
-    state["seen_event_ids"] = list(seen)[-1000:]
+    state["seen_event_ids"] = list(seen)
     human_texts = [
         item["text"]
         for item in new_summaries
