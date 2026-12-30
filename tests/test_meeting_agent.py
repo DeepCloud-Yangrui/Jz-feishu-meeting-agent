@@ -4,14 +4,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 import meeting_agent
+from stage_review import parse_review_output
+from stages import transition, finish_review
 from meeting_agent import (
-    apply_stage_command,
     contains_bot_mention,
     initialize_state,
-    parse_review_output,
     append_stage_texts,
     process_once,
-    save_state,
     load_state,
     text_calls_bot_name,
     render_context,
@@ -44,6 +43,15 @@ class MeetingAgentTests(unittest.TestCase):
         summary = summarize_event(event)
         self.assertEqual(summary["texts"], ["第一段字幕", "第二段字幕"])
         self.assertEqual(summary["text"], "第一段字幕")
+
+    def test_same_words_from_different_speakers(self):
+        summary = summarize_event({"payload": {"sentences": [
+            {"text": "是", "speaker": {"name": "甲"}, "event_time": 1600000001},
+            {"text": "是", "speaker": "乙", "event_time": 1600000002},
+        ]}})
+        self.assertEqual(summary["texts"], ["是", "是"])
+        self.assertEqual([s["speaker"] for s in summary["segments"]], ["甲", "乙"])
+        self.assertEqual(summary["segments"][1]["event_time"], 1600000002)
 
     def test_context_contains_summary_and_all_unsummarized_text(self):
         state = {
@@ -79,7 +87,14 @@ class MeetingAgentTests(unittest.TestCase):
     def test_stage_lifecycle_and_context_carryover(self):
         state = initialize_state({}, "meeting-1")
         append_stage_texts(state, ["需求讨论原文"])
-        apply_stage_command(state, {"command_id": "c1", "action": "close"}, send_message=False)
+        state["mode"] = "llm"
+
+        def command(action, **payload):
+            return transition(state, {"command_id": action, "action": action, "payload": payload,
+                                      "meeting_id": "meeting-1", "stage_id": state["current_stage_id"],
+                                      "revision": state["revision"]})
+
+        command("close")
         self.assertEqual(state["stages"][0]["status"], "CLOSED")
         review = {
             "overview": "需求已经确认",
@@ -90,14 +105,10 @@ class MeetingAgentTests(unittest.TestCase):
             "action_items": [{"task": "确认排期", "owner": "项目经理", "deadline": "周五"}],
             "risks": [],
         }
-        with patch("meeting_agent.generate_stage_review", return_value=review):
-            apply_stage_command(state, {"command_id": "c2", "action": "review"}, send_message=False)
+        self.assertTrue(command("review"))
+        finish_review(state, result=review)
         self.assertEqual(state["stages"][0]["status"], "REVIEWED")
-        apply_stage_command(
-            state,
-            {"command_id": "c3", "action": "next", "payload": {"title": "技术讨论"}},
-            send_message=False,
-        )
+        command("next", title="技术讨论")
         self.assertEqual(state["stages"][0]["status"], "NEXT_STARTED")
         next_stage = state["stages"][1]
         self.assertEqual(next_stage["status"], "ACTIVE")
@@ -119,10 +130,8 @@ class MeetingAgentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             state_file = Path(directory) / "state.json"
             event_file = Path(directory) / "events.ndjson"
-            command_file = Path(directory) / "commands.ndjson"
             with patch.object(meeting_agent, "STATE_FILE", state_file), \
                  patch.object(meeting_agent, "EVENT_LOG_FILE", event_file), \
-                 patch.object(meeting_agent, "COMMAND_LOG_FILE", command_file), \
                  patch.object(meeting_agent, "poll_events", return_value=([event], None, None)):
                 process_once("meeting-1", "observe", 0, 600, [])
                 state = load_state()

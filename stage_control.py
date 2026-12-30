@@ -7,7 +7,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from stages import get_current_stage
+from stages import get_current_stage, send_preview, send_status
+
+
+REVIEW_FIELDS = ("overview", "questions", "decisions", "action_items", "unresolved_items",
+                 "key_points", "risks", "generated_at")
 
 
 def status_payload(state):
@@ -15,19 +19,20 @@ def status_payload(state):
     for stage in state["stages"]:
         item = {k: stage.get(k) for k in (
             "stage_id", "stage_index", "title", "status", "started_at", "ended_at",
-            "transcript", "review_error", "review_status", "compression_count",
+            "transcript", "review_error", "review_status", "compression_count", "send_id", "send_error",
         )}
+        item.update(send_preview=send_preview(stage), send_status=send_status(stage))
         if stage.get("review"):
-            item["review"] = {k: v for k, v in stage["review"].items()
-                              if k not in ("raw_output", "send_result")}
+            item["review"] = {k: stage["review"][k] for k in REVIEW_FIELDS if k in stage["review"]}
         stages.append(item)
-    job = state.get("review_job") or state.get("pending_command") or {}
+    job = state.get("review_job") or state.get("send_job") or state.get("pending_command") or {}
     result = state.get("last_control_result") or {}
     return {
         "meeting_id": state["meeting_id"], "mode": state.get("mode", "observe"),
         "current_stage_id": get_current_stage(state)["stage_id"], "stages": stages,
         "meeting_context_info": state.get("meeting_context_info", ""),
         "revision": state["revision"], "last_poll_at": state.get("last_poll_at"),
+        "poller_running": state.get("poller_running"), "demo": state.get("demo", False),
         "pending_stage_texts": len(state.get("pending_stage_texts") or []),
         "late_segments": state.get("late_segments", []),
         "pending_command_id": job.get("command_id"),
@@ -64,6 +69,8 @@ class ControlRequestHandler(BaseHTTPRequestHandler):
                 return self.respond(status_payload(self.server.read_status()))
             except ValueError as exc:
                 return self.respond({"error": str(exc)}, 409)
+            except OSError:
+                return self.respond({"error": "暂时无法读取会议状态"}, 503)
         if path in {"/", "/index.html"}:
             return self.respond(Path(__file__).with_name("control.html").read_bytes())
         self.respond({"error": "地址不存在"}, 404)
@@ -82,15 +89,21 @@ class ControlRequestHandler(BaseHTTPRequestHandler):
             if not 0 < length <= 16384:
                 raise ValueError("请求体大小无效")
             payload = json.loads(self.rfile.read(length).decode())
-            if (not isinstance(payload, dict) or not isinstance(payload.get("stage_id"), str)
-                    or type(payload.get("revision")) is not int):
-                raise ValueError("缺少目标阶段或版本")
+            fields = ["meeting_id", "stage_id"]
+            if match.group(1) == "send":
+                fields.append("text")
+            if (not isinstance(payload, dict)
+                    or any(not isinstance(payload.get(k), str) or not payload[k].strip() for k in fields)
+                    or type(payload.get("revision")) is not int or payload["revision"] < 0):
+                raise ValueError("请求参数无效")
         except (ValueError, RecursionError):
             return self.respond({"error": "请求格式无效，请刷新后重试"}, 400)
         try:
             command_id = self.server.submit(match.group(1), payload)
         except ValueError as exc:
             return self.respond({"error": str(exc)}, 409)
+        except OSError:
+            return self.respond({"error": "暂时无法保存操作，请刷新状态"}, 503)
         self.respond({"queued": True, "command_id": command_id}, 202)
 
     def log_message(self, format, *args):

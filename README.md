@@ -2,12 +2,29 @@
 
 这个版本绕过当前租户暂不可见的 `vc.bot.meeting_activity_v1` 推送事件，使用 `lark-cli vc +meeting-events` 定时轮询会议活动。会议内容默认按阶段记录，助手回复由阶段控制操作触发。
 
-## 前置条件
+## 离线试用
+
+在项目目录运行以下命令。只需 Python 3.9+ 和 Mac 或 Linux。
+
+```bash
+python3 demo.py --port 8765
+```
+
+打开 [本机控制台](http://127.0.0.1:8765/)，确认页面显示“离线演示”。如果端口已占用，可以用 `--port 0` 启动并打开终端输出的地址。直接打开 `control.html` 无法连接状态接口。
+
+1. 查看两条模拟转写，点击“结束本阶段”，等待新发言进入暂存区。
+2. 点击“阶段复盘”，检查总结、问题和行动项。可分别重新生成总结和提问。
+3. 点击“发送复盘到会议”查看简报，取消或确认模拟发送。模拟成功后同一条简报不能重复发送。
+4. 进入下一阶段，检查暂存发言已转入、历史阶段只读。也可以关闭后选择“恢复本阶段”。
+
+演示使用独立临时目录，不加载 `.env`，不连接飞书或模型。按 Control+C 停止并清理演示数据。
+
+## 飞书运行条件
 
 - Mac/Linux
 - Python 3.9+
 - 已配置并登录 `lark-cli`
-- 机器人已加入正在进行的飞书会议
+- 使用 `poll` 时机器人需已在会中，使用 `start` 时由程序主动入会
 
 ## 一条命令入会并启动代理
 
@@ -110,18 +127,35 @@ python3 meeting_agent.py control \
 - 进入下一阶段
 - 恢复本阶段
 
-阶段复盘会生成阶段总结、待确认问题、结论、未解决事项和任务安排，并尝试向当前会议发送一条不超过平台限制的简短总结消息。完整结果保存在 `runtime/state.json`。
+阶段复盘会在本地展示总结、待确认问题、结论、未解决事项和任务安排。只有在控制台查看简报预览并点击“确认发送”后，程序才会把预览中的文本发到会议。预览最多 180 字。明确失败可重试，缺少可靠回执、超时或中途退出会标记为结果未知，请先核对会中记录。相同阶段内的相同简报在成功或结果未知后均禁止重发。
 
-也可以使用 CLI 写入控制队列：
+观察模式允许记录、关闭和恢复阶段。复盘需要以 `--mode llm` 轮询同一会议。控制台只监听 `127.0.0.1`。
+
+也可以从命令行操作当前阶段。
 
 ```bash
 python3 meeting_agent.py stage close --meeting-id <长meeting_id>
 python3 meeting_agent.py stage review --meeting-id <长meeting_id>
+python3 meeting_agent.py stage summary --meeting-id <长meeting_id>
+python3 meeting_agent.py stage questions --meeting-id <长meeting_id>
 python3 meeting_agent.py stage next --meeting-id <长meeting_id> --title "技术方案讨论"
+python3 meeting_agent.py stage rename --meeting-id <长meeting_id> --title "交付方案"
+python3 meeting_agent.py stage context --meeting-id <长meeting_id> --info "明确本次交付的时间和负责人"
 python3 meeting_agent.py stage reopen --meeting-id <长meeting_id>
 python3 meeting_agent.py stage status --meeting-id <长meeting_id>
 ```
 
-按钮和 CLI 操作会写入 `runtime/commands.ndjson`，由会议轮询进程在下一轮轮询时处理。关闭阶段后收到的新内容会暂存，进入下一阶段时自动放入新阶段。
+页面和 CLI 共用同一套阶段操作。关闭立即冻结原文，后续内容暂存，进入下一阶段或恢复时归入对应阶段。带有明确时间且发生在冻结边界之前或当时的迟到字幕单独保存在 `late_segments` 中。复盘和发送由轮询进程的后台线程处理。升级后不会重放旧的 `commands.ndjson`。
+
+同一运行目录只允许一个轮询实例。重启同一场会议时会恢复已有状态，未完成的复盘可手动重试。切换会议会把旧状态归档到 `runtime/history/`。如需隔离多个运行目录，可在启动前设置环境变量 `MEETING_RUNTIME_DIR`，控制台和轮询进程须使用相同目录。会议原文、状态和日志包含敏感信息，请勿上传。
 
 新阶段默认只携带会议级信息和历史阶段的结构化摘要，不会把前一阶段的完整原文直接放入当前 LLM 上下文。每个阶段的完整转写仍保存在状态文件中。
+
+
+## 离线回归
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+页面交互测试使用 Node.js。未安装 Node.js 时该项会跳过，其他测试使用 Python 标准库。

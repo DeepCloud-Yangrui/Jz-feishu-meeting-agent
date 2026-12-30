@@ -270,7 +270,7 @@ ACTIVE → CLOSED → REVIEWING → REVIEWED → NEXT_STARTED
 python3 meeting_agent.py control --meeting-id <长meeting_id> --port 8765
 ```
 
-页面操作会写入 `runtime/commands.ndjson`，由会议轮询进程在下一轮轮询中处理。CLI 等价入口如下：
+页面和 CLI 都通过 `submit_command` 提交。页面必须传入会议 ID、阶段 ID 和整数版本号。CLI 读取当前目标，在写入前再次校验。以下为常用命令。
 
 ```bash
 python3 meeting_agent.py stage close --meeting-id <长meeting_id>
@@ -282,8 +282,17 @@ python3 meeting_agent.py stage status --meeting-id <长meeting_id>
 
 ### 上下文边界
 
-当前阶段生成复盘时使用当前阶段完整转写。下一阶段默认携带会议级信息和各历史阶段的结构化摘要，不默认携带历史阶段完整原文。原始活动仍完整保存到 `runtime/events.ndjson`，阶段原文和复盘结果保存到 `runtime/state.json`。
+当前阶段复盘优先使用本阶段原文，已压缩时使用本阶段摘要与后续原文，超长材料会分块压缩。下一阶段默认携带会议级信息和各历史阶段的结构化摘要，不默认携带历史阶段完整原文。原始活动仍完整保存到 `runtime/events.ndjson`，阶段原文和复盘结果保存到 `runtime/state.json`。
 
 ### 自动回复兼容
 
 为了符合阶段控制设计，`--mode llm` 默认只启用模型处理和上下文压缩，不再因为定时、@机器人或机器人名字出现而自动发言。需要旧版行为时显式增加 `--automatic-replies`。
+
+
+## 16. 本地控制与恢复
+
+- `stages.py` 负责状态迁移和动作校验，`stage_review.py` 负责模型复盘及解析，`stage_control.py` 负责同源校验和状态展示，`control.html` 提供本地交互。
+- `state_store.py` 在同一运行目录通过 `poller.lock` 保证单实例，通过 `state.lock` 保护读改写。轮询请求、复盘和发送均在事务外执行。写入使用同目录临时文件、文件同步和原子替换。
+- 阶段变更和后台任务开始、结束时更新 `revision`。普通转写追加保持版本稳定。轮询取回事件后重新读取最新阶段，后台任务执行前持久化领取记录，完成后核对任务并合并最新状态。
+- 复盘只在本地预览，发送另行确认。模型失败保留原文和上次成功复盘。中断的发送不自动重放。发送结果按同阶段相同简报去重，结果未知时禁止重复提交。
+- 在 `python3 demo.py` 中可离线验证冻结、暂存、复盘、预览、模拟发送、历史只读和恢复。模拟演示无法验证飞书真实字幕结构和会中消息送达。

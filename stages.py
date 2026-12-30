@@ -10,10 +10,11 @@ from typing import Any
 ACTIONS = {
     "ACTIVE": {"close", "rename", "context"},
     "CLOSED": {"review", "reopen", "rename", "context"},
-    "REVIEWED": {"next", "reopen", "rename", "context", "send"},
+    "REVIEWED": {"next", "reopen", "rename", "context", "summary", "questions", "send"},
 }
 MODEL_ACTIONS = {"review", "summary", "questions"}
 MAX_CARRYOVER_CHARS = 6000
+MAX_REPLY_CHARS = 180
 
 
 def now_iso() -> str:
@@ -28,6 +29,7 @@ def new_stage(index, title="", background=""):
         "transcript": [], "working_context": [], "context_summary": "",
         "carryover_context": background, "review_status": "PENDING",
         "review": None, "review_error": None, "compression_count": 0,
+        "send_history": [], "send_id": None, "send_error": None,
     }
 
 
@@ -46,6 +48,14 @@ def sync_legacy_context_fields(state):
 
 
 def initialize_stage_state(state):
+    state.setdefault("mode", "observe")
+    state.setdefault("meeting_no", None)
+    state.setdefault("revision", 0)
+    state.setdefault("pending_stage_texts", [])
+    state.setdefault("late_segments", [])
+    state.setdefault("meeting_context_info", "")
+    for key in ("pending_command", "review_job", "send_job", "last_control_result", "last_poll_at"):
+        state.setdefault(key, None)
     if not state.get("stages"):
         first = new_stage(1)
         first["started_at"] = state.get("created_at") or first["started_at"]
@@ -53,11 +63,33 @@ def initialize_stage_state(state):
         first["compression_count"] = state.get("compression_count", 0)
         state["stages"] = [first]
         state["current_stage_id"] = first["stage_id"]
-        append_stage_texts(state, list(state.get("meeting_context") or []))
-    state.setdefault("revision", 0)
-    state.setdefault("pending_stage_texts", [])
-    state.setdefault("meeting_context_info", "")
-    state.setdefault("last_control_result", None)
+        append_stage_texts(state, state.get("meeting_context", state.get("recent_texts")) or [])
+    state.setdefault("current_stage_id", state["stages"][-1]["stage_id"])
+    current = get_current_stage(state)
+    last = state.get("last_control_result") or {}
+    for stage in state["stages"]:
+        if "send_history" not in stage:
+            stage["send_history"] = []
+            review = stage.get("review") or {}
+            if review.get("sent_message"):
+                # A legacy automatic send may have used a different message format.
+                stage["send_history"].append({
+                    **_delivery_result(review.get("send_result")),
+                    "text": send_preview(stage), "sent_message": review["sent_message"],
+                })
+            elif (stage is current and stage.get("status") == "REVIEWED"
+                  and last.get("action") == "send" and last.get("ok")
+                  and last.get("stage_id", stage["stage_id"]) == stage["stage_id"]):
+                # The first control page saved only the most recent send receipt.
+                stage["send_history"].append({
+                    **_delivery_result(last.get("result")), "text": send_preview(stage),
+                    "command_id": last.get("command_id"), "completed_at": last.get("completed_at"),
+                })
+            _sync_send_fields(stage)
+    current.setdefault("context_summary", state.get("context_summary") or "")
+    current.setdefault("compression_count", state.get("compression_count", 0))
+    current.setdefault("working_context", state.get("meeting_context") or [])
+    current.setdefault("transcript", [])
     sync_legacy_context_fields(state)
     return state
 
@@ -131,19 +163,90 @@ def build_carryover_context(state):
     return "\n".join(lines)
 
 
+def send_preview(stage):
+    """Return the exact text that the sender will pass to Feishu."""
+    review = stage.get("review") or {}
+    overview = str(review.get("overview") or "").strip()
+    if not overview:
+        return ""
+    lines = ["阶段总结：" + overview]
+    for item in review.get("questions") or []:
+        question = item.get("question") if isinstance(item, dict) else item
+        if isinstance(question, str) and question.strip():
+            lines.append("待确认：" + question.strip())
+    text = "\n".join(lines)
+    return text if len(text) <= MAX_REPLY_CHARS else text[:MAX_REPLY_CHARS - 1] + "…"
+
+
+def _latest_send(stage):
+    # A regenerated review can return to a previously sent version.
+    text = send_preview(stage)
+    return next((row for row in reversed(stage.get("send_history", []))
+                 if row["text"] == text), {})
+
+
+def send_status(stage):
+    return _latest_send(stage).get("status")
+
+
+def _sync_send_fields(stage):
+    latest = _latest_send(stage)
+    stage.update(send_id=latest.get("send_id"), send_error=latest.get("error"))
+
+
+def _response_id(result, nested=False):
+    if isinstance(result, dict):
+        keys = ("message_id", "action_id", "id") if nested else ("message_id", "action_id")
+        for key in keys:
+            value = result.get(key)
+            if type(value) in (str, int) and value and str(value).strip():
+                return str(value).strip()
+        for key in ("data", "message", "action"):
+            value = _response_id(result.get(key), nested=key in ("message", "action"))
+            if value:
+                return value
+    return None
+
+
+def _delivery_result(result, error=None, unknown=False):
+    """A local request identifier is not a Feishu delivery receipt."""
+    send_id = _response_id(result)
+    rejected = error is not None
+    if isinstance(result, dict):
+        for part in (result, result.get("data")):
+            if isinstance(part, dict) and (part.get("ok") is False or part.get("success") is False
+                                           or part.get("code") not in (None, 0, "0")):
+                rejected = True
+    if unknown or (not rejected and not send_id):
+        return dict(status="UNKNOWN", send_id=None, error="无法确认是否送达，请查看会议聊天记录。")
+    if rejected:
+        return dict(status="FAILED", send_id=send_id, error="发送失败，请检查飞书连接和权限后重试。")
+    return dict(status="SENT", send_id=send_id, error=None)
+
+
 def validate_command(state, command):
     stage = get_current_stage(state)
-    if command.get("meeting_id", state["meeting_id"]) != state["meeting_id"]:
+    if not command.get("meeting_id") or command["meeting_id"] != state["meeting_id"]:
         raise ValueError("会议不匹配")
-    if (command.get("stage_id", stage["stage_id"]) != stage["stage_id"]
-            or command.get("revision", state["revision"]) != state["revision"]):
+    if (command.get("stage_id") != stage["stage_id"]
+            or type(command.get("revision")) is not int or command["revision"] != state["revision"]):
         raise ValueError("阶段已变化，请刷新后重试")
-    action = command["action"]
-    if action not in ACTIONS.get(stage["status"], set()):
+    if state.get("review_job") or state.get("send_job"):
+        raise ValueError("当前操作尚未完成，请稍后重试")
+    action = command.get("action")
+    if not isinstance(action, str) or action not in ACTIONS.get(stage["status"], set()):
         raise ValueError("当前阶段不支持该操作")
-    payload = command.get("payload") or {}
-    if action in MODEL_ACTIONS and state.get("mode") == "observe":
-        raise ValueError("观察模式不调用模型，请切换至 llm 模式")
+    payload = command.get("payload", {})
+    if not isinstance(payload, dict):
+        raise ValueError("操作参数格式无效")
+    if (action in MODEL_ACTIONS or action == "send") and state.get("mode") != "llm":
+        raise ValueError("观察模式不调用模型或发送消息，请切换至 llm 模式")
+    if action == "send":
+        preview = send_preview(stage)
+        if not preview or payload.get("text") != preview:
+            raise ValueError("请根据最新复盘内容重新确认发送")
+        if send_status(stage) in ("SENT", "UNKNOWN", "SENDING"):
+            raise ValueError("此内容已提交，请核实会议记录，避免重复发送")
     if action in ("next", "rename"):
         title = payload.get("title", "")
         if not isinstance(title, str) or len(title.strip()) > 80 or (action == "rename" and not title.strip()):
@@ -165,8 +268,10 @@ def record_result(state, command, error=None):
 
 
 def transition(state, command):
-    """Apply a validated operation. Return True when a model job must follow."""
+    """Return True if a review or send job must run after persisting state."""
     validate_command(state, command)
+    if not command.get("command_id"):
+        raise ValueError("缺少操作编号")
     stage = get_current_stage(state)
     action = command["action"]
     payload = command.get("payload") or {}
@@ -176,6 +281,15 @@ def transition(state, command):
     elif action in MODEL_ACTIONS:
         stage.update(status="REVIEWING", review_status="RUNNING", review_error=None)
         state["review_job"] = command
+        state["revision"] += 1
+        return True
+    elif action == "send":
+        stage["send_history"].append({
+            "command_id": command["command_id"], "status": "SENDING",
+            "text": payload["text"], "started_at": now_iso(),
+        })
+        _sync_send_fields(stage)
+        state["send_job"] = command
         state["revision"] += 1
         return True
     elif action == "rename":
@@ -193,6 +307,7 @@ def transition(state, command):
             stage.update(status="ACTIVE", ended_at=None, closed_at=None, review=None,
                          review_error=None, review_status="PENDING")
             stage.pop("failed_output", None)
+            _sync_send_fields(stage)
         pending = state["pending_stage_texts"]
         stage["transcript"].extend(pending)
         stage["working_context"].extend(row["text"] for row in pending)
@@ -202,7 +317,9 @@ def transition(state, command):
 
 
 def finish_review(state, result=None, error=None):
-    command = state.pop("review_job")
+    command = state["review_job"]
+    if not command:
+        raise ValueError("当前没有复盘任务")
     stage = get_current_stage(state)
     if error is not None:
         message = str(error) or "复盘失败，请重试"
@@ -213,5 +330,34 @@ def finish_review(state, result=None, error=None):
         message = None
         stage.update(status="REVIEWED", review_status="COMPLETED", review=result, review_error=None)
         stage.pop("failed_output", None)
+        _sync_send_fields(stage)
+    state["review_job"] = None
     record_result(state, command, message)
+
+
+def finish_send(state, result=None, error=None, unknown=False):
+    command = state["send_job"]
+    stage = get_current_stage(state)
+    attempt = _latest_send(stage)
+    if not command or attempt.get("command_id") != command["command_id"]:
+        raise ValueError("发送任务已变化，请检查会议记录")
+    attempt.update(_delivery_result(result, error, unknown), completed_at=now_iso())
+    _sync_send_fields(stage)
+    state["send_job"] = None
+    record_result(state, command, attempt["error"])
+    state["last_control_result"]["send_id"] = stage["send_id"]
+
+
+def recover_jobs(state):
+    """Called by the new poller owner only. Never replay interrupted side effects."""
+    stage = get_current_stage(state)
+    if state.get("send_job"):
+        finish_send(state, unknown=True)
+        return True
+    if state.get("review_job") or stage.get("status") == "REVIEWING":
+        if not state.get("review_job"):
+            state["review_job"] = {"command_id": uuid.uuid4().hex, "action": "review"}
+        finish_review(state, error=RuntimeError("上次复盘已中断，请重新生成。"))
+        return True
+    return False
 

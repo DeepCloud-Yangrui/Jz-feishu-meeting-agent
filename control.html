@@ -63,6 +63,8 @@ footer{margin-top:14px}
 dialog{width:min(450px,92vw);padding:24px}
 dialog::backdrop{background:#0f273861}
 dialog label{display:block;margin:16px 0}
+#preview{white-space:pre-wrap;max-height:45vh;overflow:auto;background:#f4f7f8;padding:12px;border-radius:8px;margin-block:12px}
+#delivery{margin-top:10px}
 input,textarea{width:100%;border:1px solid #bcced1;border-radius:8px;padding:10px;margin-top:8px}
 textarea{resize:vertical}dialog .row{justify-content:flex-end;margin-top:18px}
 [hidden]{display:none!important}
@@ -110,6 +112,7 @@ h2{font-size:21px}#tabs{padding:0 10px}#body article{grid-template-columns:1fr}
           <button id="back">返回当前阶段</button>
         </div>
         <p class="small" id="hint"></p>
+        <p class="small" id="delivery" role="status" hidden></p>
       </div>
       <div class="card">
         <div class="split" id="tabs">
@@ -127,6 +130,7 @@ h2{font-size:21px}#tabs{padding:0 10px}#body article{grid-template-columns:1fr}
     <h3 id="editorTitle"></h3>
     <label id="nameField">阶段名称<input id="name" maxlength="80" autocomplete="off"></label>
     <label id="contextField">共享给各阶段的会议目标、议程或全局约束<textarea id="information" rows="5" maxlength="1200"></textarea></label>
+    <p id="preview" tabindex="0" hidden></p>
     <p id="advice" class="small"></p>
     <div class="row"><button type="button" id="cancel">取消</button><button class="primary" id="confirm">确认</button></div>
   </form>
@@ -136,7 +140,7 @@ h2{font-size:21px}#tabs{padding:0 10px}#body article{grid-template-columns:1fr}
 const $ = id => document.getElementById(id);
 const names = {ACTIVE:'记录中', CLOSED:'待复盘', REVIEWING:'复盘中', REVIEWED:'已复盘', NEXT_STARTED:'已归档'};
 const titles = {close:'结束本阶段', review:'阶段复盘', next:'进入下一阶段', reopen:'恢复本阶段',
-  rename:'修改阶段名称', context:'编辑会议背景', summary:'重新生成总结', questions:'重新生成提问'};
+  rename:'修改阶段名称', context:'编辑会议背景', summary:'重新生成总结', questions:'重新生成提问', send:'发送复盘到会议'};
 let data, stage, selected = null, tab = 'transcript', offline = true, sending = false, refreshing = false;
 let waiting = null, editing = null, previousKey, navKey, bodyKey, lastError = '', connectionError = '';
 const clock = iso => iso ? new Date(iso).toLocaleTimeString('zh-CN',{hour12:false}) : '';
@@ -230,7 +234,20 @@ function renderBody(history) {
   }
 }
 function blocked() {
-  return offline || sending || waiting || data?.pending_command_id || stage?.status === 'REVIEWING';
+  return offline || data?.poller_running === false || sending || waiting || data?.pending_command_id ||
+    stage?.status === 'REVIEWING' || stage?.send_status === 'SENDING';
+}
+function canSend() {
+  return stage.status === 'REVIEWED' && data.mode === 'llm' && !!stage.send_preview &&
+    (!stage.send_status || stage.send_status === 'FAILED');
+}
+function targetStage() {
+  return {meeting_id:data.meeting_id, stage_id:stage.stage_id, revision:data.revision};
+}
+function stillCurrent({action,target,text}) {
+  return stage && target.meeting_id === data.meeting_id && target.stage_id === data.current_stage_id &&
+    target.stage_id === stage.stage_id && target.revision === data.revision &&
+    (action !== 'send' || (canSend() && text === stage.send_preview));
 }
 function render() {
   note('alert',connectionError || lastError);
@@ -239,6 +256,13 @@ function render() {
   if (!data) return;
   stage = data.stages.find(s=>s.stage_id === (selected || data.current_stage_id));
   if (!stage) { selected = null; stage = data.stages.find(s=>s.stage_id === data.current_stage_id) }
+  if ($('dialog').open) {
+    const changed = !stillCurrent(editing);
+    $('confirm').disabled = !!blocked() || changed;
+    if (changed) $('advice').textContent = '阶段状态已更新，请取消后重新确认。';
+    else if (offline || data.poller_running === false) $('advice').textContent = '连接中断，暂时无法提交。';
+    else $('advice').textContent = editing.advice;
+  }
   $('layout').hidden = !stage;
   if (!stage) { note('notice','等待轮询程序创建阶段。'); return }
   const history = stage.stage_id !== data.current_stage_id, status = stage.status;
@@ -249,11 +273,14 @@ function render() {
   }
   const llm = data.mode === 'llm', pending = data.pending_stage_texts;
   const busy = waiting || data.pending_command_id;
-  note('notice',sending ? '正在提交…' : status === 'REVIEWING' ? '正在调用模型，请稍候…' :
+  note('notice',data.poller_running === false ? '轮询程序已停止。请重新启动轮询后再操作。' :
+    sending ? '正在提交…' : status === 'REVIEWING' ? '正在调用模型，请稍候…' :
     busy ? '请求已排队，等待轮询程序处理。' : '');
-  note('alert',connectionError || lastError || stage.review_error || (data.last_control_result?.ok === false && data.last_control_result.error));
+  const result = data.last_control_result;
+  note('alert',connectionError || lastError || stage.review_error ||
+    (!history && result?.ok === false && result.action !== 'send' && result.error));
   $('meeting').textContent = '会议 ID  ' + data.meeting_id;
-  $('mode').textContent = llm ? '模型模式' : '观察模式';
+  $('mode').textContent = data.demo ? '离线演示 · 不会发送真实消息' : llm ? '模型模式' : '观察模式';
   $('poll').textContent = data.last_poll_at ? '最近轮询 ' + clock(data.last_poll_at) : '等待首次轮询';
   $('info').textContent = data.meeting_context_info || '可填写会议目标和议程。';
   $('index').textContent = '第 ' + stage.stage_index + ' 阶段';
@@ -272,17 +299,25 @@ function render() {
     CLOSED:llm ? '点击阶段复盘，一次生成总结和待确认问题。' : '观察模式只记录内容。如需复盘，请以 --mode llm 重新运行轮询。',
     REVIEWING:'正在生成复盘结果。', REVIEWED:'确认结果后进入下一阶段，暂存内容将归入新阶段。'
   }[status] || '');
+  const delivery = {
+    SENT:(data.demo ? '模拟发送成功' : '已发送到会议') + (stage.send_id ? ' · 发送 ID ' + stage.send_id : ''),
+    SENDING:'正在发送到会议…',
+    UNKNOWN:'上次发送结果未知。请在会议中核实，系统已阻止重复发送。',
+    FAILED:stage.send_error || '发送失败。请核对内容后重试。'
+  };
+  note('delivery', delivery[stage.send_status]);
   nav(); duration(); renderBody(history);
   const allowed = {close:status==='ACTIVE',review:status==='CLOSED',next:status==='REVIEWED',
-    reopen:['CLOSED','REVIEWED'].includes(status),send:status==='REVIEWED',rename:status!=='REVIEWING',context:true,summary:true,questions:true};
+    reopen:['CLOSED','REVIEWED'].includes(status),send:status==='REVIEWED' && llm,
+    rename:status!=='REVIEWING',context:true,summary:llm,questions:llm};
   for (const [action,show] of Object.entries(allowed)) {
     const button = $(action);
     if (!button) continue;
     button.hidden = history || !show;
-    button.disabled = history || !show || !!blocked() || (action==='review' && !llm);
+    button.disabled = history || !show || !!blocked() || (action==='review' && !llm) ||
+      (action==='send' && !canSend());
   }
   $('back').hidden = !history;
-  $('confirm').disabled = !!blocked();
 }
 async function api(path,options={}) {
   const controller = new AbortController();
@@ -303,28 +338,33 @@ async function refresh() {
     const latest = await api('/api/status');
     if (snapshot !== sequence) return;
     if (!Array.isArray(latest.stages)) throw new Error('阶段信息不可用');
-    if (waiting && (latest.last_control_result?.command_id === waiting.id ||
+    if (waiting && (latest.meeting_id !== waiting.meeting_id || latest.last_control_result?.command_id === waiting.id ||
         (!latest.pending_command_id && latest.revision !== waiting.revision))) waiting = null;
     data = latest; offline = false; connectionError = '';
   } catch (error) {
     if (snapshot !== sequence) return;
-    offline = true; connectionError = '无法读取会议状态，正在重连。' + error.message;
+    offline = true; connectionError = location.protocol === 'file:' ?
+      '请先启动 control 命令，再用浏览器打开终端显示的本机地址。' : '无法读取会议状态，正在重连。' + error.message;
   } finally {refreshing = false; render()}
 }
-async function submit(action,extra={},target={stage_id:stage.stage_id,revision:data.revision}) {
+async function submit(action,extra={},target=targetStage()) {
   if (blocked() || selected) return;
   sending = true; lastError = ''; sequence++; render();
   try {
     const result = await api('/api/stage/'+action,{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({...target,...extra})});
-    if (result.queued) waiting = {id:result.command_id,revision:target.revision};
+    if (result.queued) waiting = {id:result.command_id,...target};
   } catch (error) {
-    lastError = '操作未确认，请查看最新状态。' + error.message;
+    offline = true; lastError = '操作未确认，请查看最新状态。' + error.message;
   } finally {sending = false; render(); refresh()}
 }
 function edit(action) {
-  if (blocked() || selected) return;
-  editing = {action,target:{stage_id:stage.stage_id,revision:data.revision}};
+  if (blocked() || selected || (action === 'send' && !canSend())) return;
+  const text = action === 'send' ? stage.send_preview : '';
+  editing = {action,target:targetStage(),text};
+  note('preview',text);
+  $('confirm').textContent = action === 'send' ? '确认发送' : '确认';
+  $('confirm').disabled = false;
   $('editorTitle').textContent = titles[action];
   $('nameField').hidden = !['rename','next'].includes(action);
   $('contextField').hidden = action !== 'context';
@@ -332,29 +372,28 @@ function edit(action) {
   $('name').placeholder = '留空使用默认名称';
   $('name').required = action === 'rename';
   $('information').value = data.meeting_context_info || '';
-  $('advice').textContent = ({reopen:'暂存的发言会回到本阶段，原复盘需重新生成。',
+  editing.advice = ({reopen:'暂存的发言会回到本阶段，原复盘需重新生成。',
+    send:data.demo ? '此操作仅模拟发送，不会联系飞书。' : '确认后，以上完整内容将发送到会议 ' + data.meeting_id + '，所有参会者可见。',
     next:'继续后本阶段将归档，只能查看。已暂存的发言会进入新阶段。'})[action] || '';
+  $('advice').textContent = editing.advice;
   $('dialog').showModal();
+  if (text) $('preview').scrollTop = 0;
 }
 $('form').onsubmit = event => {
   event.preventDefault();
-  const {action,target} = editing;
+  if (!$('dialog').open || blocked()) return;
+  const {action,target,text} = editing;
   $('dialog').close();
-  if (target.stage_id !== stage.stage_id || target.revision !== data.revision) {
+  if (!stillCurrent(editing)) {
     lastError = '阶段状态已更新，请重新确认操作。'; render(); return;
   }
-  const extra = action === 'context' ? {info:$('information').value.trim()} :
+  const extra = action === 'send' ? {text} : action === 'context' ? {info:$('information').value.trim()} :
     ['rename','next'].includes(action) ? {title:$('name').value.trim()} : {};
   submit(action,extra,target);
 };
 $('cancel').onclick = () => $('dialog').close();
-for (const action of ['context','rename','next','reopen']) $(action).onclick = () => edit(action);
+for (const action of ['context','rename','next','reopen','send']) $(action).onclick = () => edit(action);
 for (const action of ['close','review']) $(action).onclick = () => submit(action);
-$('send').onclick = () => {
-  if (!stage?.review) return;
-  const text = [stage.review.overview, ...(stage.review.questions || []).map(q => '待确认：' + describe(q))].filter(Boolean).join('\n');
-  submit('send', {text});
-};
 $('back').onclick = () => {selected = null; render()};
 $('transcriptTab').onclick = () => {tab='transcript'; render()};
 $('reviewTab').onclick = () => {tab='review'; render()};
